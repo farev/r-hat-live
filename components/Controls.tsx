@@ -9,6 +9,9 @@ interface ControlsProps {
   aiState: AIState;
   onStart: () => void;
   onStop: () => void;
+  videoDevices: MediaDeviceInfo[];
+  selectedVideoDeviceId: string | null;
+  onSelectVideoDevice: (deviceId: string | null) => void;
 }
 
 const MicIcon: React.FC<{className?: string}> = ({ className }) => (
@@ -22,7 +25,15 @@ const StopIcon: React.FC<{className?: string}> = ({ className }) => (
     <svg className={className} xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2c5.523 0 10 4.477 10 10s-4.477 10-10 10S2 17.523 2 12 6.477 2 12 2Zm-1.5 6.046a.5.5 0 0 0-.5.5v6.908a.5.5 0 0 0 .5.5h3a.5.5 0 0 0 .5-.5V8.546a.5.5 0 0 0-.5-.5h-3Z"></path></svg>
 );
 
-export const Controls: React.FC<ControlsProps> = ({ status, aiState, onStart, onStop }) => {
+export const Controls: React.FC<ControlsProps> = ({
+  status,
+  aiState,
+  onStart,
+  onStop,
+  videoDevices,
+  selectedVideoDeviceId,
+  onSelectVideoDevice,
+}) => {
   const isIdle = status === 'IDLE' || status === 'ERROR';
   const isConnecting = status === 'CONNECTING';
   const isActive = status === 'ACTIVE';
@@ -53,6 +64,29 @@ export const Controls: React.FC<ControlsProps> = ({ status, aiState, onStart, on
 
   return (
     <div className="flex flex-col items-center justify-center p-2 relative z-20">
+      {videoDevices.length > 0 && (
+        <div className="w-full max-w-[13rem] mb-3 text-left">
+          <label className="block text-xs uppercase tracking-wide text-[color:var(--hud-subtle)] mb-1">
+            Camera
+          </label>
+          <select
+            className="w-full text-sm bg-black/40 border border-white/10 rounded-lg px-3 py-2 text-white focus:outline-none focus:ring-2 focus:ring-emerald-400/60 focus:border-transparent transition"
+            value={selectedVideoDeviceId ?? ''}
+            onChange={(event) => {
+              const value = event.target.value;
+              onSelectVideoDevice(value === '' ? null : value);
+            }}
+          >
+            <option value="">Auto (browser default)</option>
+            {videoDevices.map((device, index) => (
+              <option key={device.deviceId || index} value={device.deviceId}>
+                {device.label || `Camera ${index + 1}`}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
       {/* AI State Indicator */}
       {renderStateIndicator()}
       

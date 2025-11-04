@@ -1,5 +1,6 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { VideoFeed } from './components/VideoFeed';
+import { BoundingBoxOverlay } from './components/BoundingBoxOverlay';
 import { Controls } from './components/Controls';
 import { TranscriptionPanel } from './components/TranscriptionPanel';
 import { ImageOverlay } from './components/ImageOverlay';
@@ -29,6 +30,8 @@ export default function App() {
   });
   const [activeTimer, setActiveTimer] = useState<{ targetTimestamp: number; durationSeconds: number } | null>(null);
   const [timerRemainingSeconds, setTimerRemainingSeconds] = useState(0);
+  const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
+  const [selectedVideoDeviceId, setSelectedVideoDeviceId] = useState<string | null>(null);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -176,6 +179,34 @@ export default function App() {
     }
   }, []);
 
+  const refreshVideoDevices = useCallback(async (): Promise<MediaDeviceInfo[]> => {
+    try {
+      if (!navigator.mediaDevices?.enumerateDevices) {
+        return [];
+      }
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const videoInputs = devices.filter(device => device.kind === 'videoinput');
+      setVideoDevices(videoInputs);
+      setSelectedVideoDeviceId(prev => {
+        if (prev && videoInputs.some(device => device.deviceId === prev)) {
+          return prev;
+        }
+        const preferred = videoInputs.find(device =>
+          /back|rear|environment/i.test(device.label)
+        );
+        return preferred?.deviceId ?? videoInputs[0]?.deviceId ?? null;
+      });
+      return videoInputs;
+    } catch (error) {
+      console.error('Failed to enumerate media devices:', error);
+      return [];
+    }
+  }, []);
+
+  const handleSelectVideoDevice = useCallback((deviceId: string | null) => {
+    setSelectedVideoDeviceId(prev => (prev === deviceId ? prev : deviceId));
+  }, []);
+
   const handlePlayYouTubeVideo = useCallback((video: YouTubeVideo) => {
     const safeStart = Number.isFinite(video.start_time) && video.start_time >= 0
       ? Math.floor(video.start_time)
@@ -321,6 +352,23 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    refreshVideoDevices();
+
+    const handleDeviceChange = () => {
+      refreshVideoDevices();
+    };
+
+    if (navigator.mediaDevices && 'addEventListener' in navigator.mediaDevices) {
+      navigator.mediaDevices.addEventListener('devicechange', handleDeviceChange);
+      return () => {
+        navigator.mediaDevices.removeEventListener('devicechange', handleDeviceChange);
+      };
+    }
+
+    return undefined;
+  }, [refreshVideoDevices]);
+
+  useEffect(() => {
     // Stop tracking loop if no objects
     if (trackedObjects.length === 0 && trackingIntervalRef.current) {
       clearInterval(trackingIntervalRef.current);
@@ -375,9 +423,8 @@ export default function App() {
     try {
       console.log('🔍 Starting media device enumeration...');
 
-      // First, enumerate available devices for debugging
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      console.log('📹 Available media devices:', devices);
+      const availableVideoDevices = await refreshVideoDevices();
+      console.log('📹 Available video devices:', availableVideoDevices);
 
       console.log('🎤 Requesting audio permission...');
       let audioStream;
@@ -405,28 +452,51 @@ export default function App() {
       }
 
       console.log('📹 Requesting video permission...');
+      const currentVideoDeviceId = selectedVideoDeviceId;
+      const baseVideoConstraints: MediaTrackConstraints = {
+        width: { ideal: 640 },
+        height: { ideal: 480 },
+        frameRate: { ideal: 30 }
+      };
+      const preferredVideoConstraints: MediaTrackConstraints = currentVideoDeviceId
+        ? { ...baseVideoConstraints, deviceId: { exact: currentVideoDeviceId } }
+        : { ...baseVideoConstraints, facingMode: { ideal: 'environment' } };
+
       let videoStream;
       try {
-        // Try different video constraints for Linux compatibility
         videoStream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            width: { ideal: 640 },
-            height: { ideal: 480 },
-            frameRate: { ideal: 30 }
-          }
+          video: preferredVideoConstraints
         });
         console.log('✅ Video permission granted', videoStream.getVideoTracks());
       } catch (videoError) {
         console.error('❌ Video permission failed:', videoError);
-        // Fallback to basic video request
+        const fallbackVideoConstraints: MediaTrackConstraints = currentVideoDeviceId
+          ? { ...baseVideoConstraints, facingMode: { ideal: 'environment' } }
+          : { ...baseVideoConstraints };
         try {
-          videoStream = await navigator.mediaDevices.getUserMedia({ video: true });
+          videoStream = await navigator.mediaDevices.getUserMedia({
+            video: fallbackVideoConstraints
+          });
           console.log('✅ Video permission granted (fallback)', videoStream.getVideoTracks());
         } catch (fallbackError) {
           console.error('❌ Video fallback failed:', fallbackError);
-          throw new Error(`Video access failed: ${videoError.message}`);
+          try {
+            videoStream = await navigator.mediaDevices.getUserMedia({ video: true });
+            console.log('✅ Video permission granted (basic fallback)', videoStream.getVideoTracks());
+          } catch (basicError) {
+            console.error('❌ Video basic fallback failed:', basicError);
+            const errorMessage =
+              basicError instanceof Error
+                ? basicError.message
+                : videoError instanceof Error
+                  ? videoError.message
+                  : 'Unknown error';
+            throw new Error(`Video access failed: ${errorMessage}`);
+          }
         }
       }
+
+      await refreshVideoDevices();
 
       // Combine the streams
       const combinedStream = new MediaStream([
@@ -502,6 +572,8 @@ export default function App() {
 
   return (
     <div className="h-screen flex flex-col font-sans hud-safe relative">
+      <BoundingBoxOverlay trackedObjects={trackedObjects} />
+
       {/* Timer Overlay */}
       {activeTimer && timerRemainingSeconds > 0 && (
         <div className="absolute top-28 left-1/2 -translate-x-1/2 z-40">
@@ -564,7 +636,7 @@ export default function App() {
         {/* Video Feed and Controls - Top Right */}
         <div className="flex-1 flex justify-end">
           <div className="flex flex-col gap-4 relative z-10">
-            <div className="hud-elev rounded-2xl overflow-hidden relative aspect-video hud-transition w-300">
+            <div className="hud-elev rounded-2xl overflow-hidden relative aspect-video hud-transition w-80">
               <VideoFeed
                 mediaStream={mediaStream}
                 videoRef={videoRef}
@@ -582,7 +654,15 @@ export default function App() {
             </div>
 
             <div>
-              <Controls status={status} aiState={aiState} onStart={handleStart} onStop={handleStop} />
+              <Controls
+                status={status}
+                aiState={aiState}
+                onStart={handleStart}
+                onStop={handleStop}
+                videoDevices={videoDevices}
+                selectedVideoDeviceId={selectedVideoDeviceId}
+                onSelectVideoDevice={handleSelectVideoDevice}
+              />
             </div>
           </div>
         </div>
