@@ -25,7 +25,7 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({ video, onClose, cl
   return (
     <div
       className={cn(
-        "hud-elev rounded-2xl overflow-hidden relative border border-white/10 bg-black/80 backdrop-blur w-full max-w-sm",
+        "hud-elev rounded-2xl overflow-hidden relative border border-white/10 bg-black/80 backdrop-blur w-full",
         className
       )}
     >

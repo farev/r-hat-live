@@ -19,7 +19,7 @@ from tracker_service import get_tracker_service, decode_image
 from image_service import get_image_service
 
 # Load environment variables from backend/.env for local development
-load_dotenv()
+load_dotenv(dotenv_path=Path(__file__).resolve().parent / ".env", override=True)
 
 app = FastAPI(title="R-Hat Tracking API")
 
@@ -192,7 +192,7 @@ def fetch_youtube_video(query: str) -> Dict:
     if not api_key:
         raise HTTPException(
             status_code=500,
-            detail="YouTube search is not configured. Set the YOUTUBE_API_KEY environment variable."
+            detail="YouTube search is not configured. Set the GOOGLE_API_KEY environment variable."
         )
 
     params = {

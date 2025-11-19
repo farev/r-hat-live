@@ -2,7 +2,7 @@
 import { GoogleGenAI, LiveServerMessage, Modality, FunctionDeclaration, Type } from "@google/genai";
 import { decode, decodeAudioData, createPcmBlob, blobToBase64 } from '../utils/audioUtils';
 import { Sender, TranscriptionEntry, AIState } from '../types';
-import { PlayYouTubeArgs, YouTubeVideo, ChecklistUpdateArgs, StartTimerArgs } from '../types/tools';
+import { PlayYouTubeArgs, YouTubeVideo, ChecklistUpdateArgs, StartTimerArgs, DisplayImageArgs } from '../types/tools';
 import { searchYouTubeVideo } from './youtubeService';
 import { SYSTEM_INSTRUCTION } from './systemInstruction';
 
@@ -52,6 +52,10 @@ const displayImageFunctionDeclaration: FunctionDeclaration = {
         type: Type.STRING,
         description: 'A search query describing the image to display (e.g., "circuit board", "Arduino Uno", "NPN transistor diagram").',
       },
+      display_duration_seconds: {
+        type: Type.NUMBER,
+        description: 'Optional duration in seconds to keep the image visible before it automatically closes.',
+      },
     },
     required: ['query'],
   },
@@ -70,6 +74,10 @@ const getVideoFunctionDeclaration: FunctionDeclaration = {
       timestamp: {
         type: Type.NUMBER,
         description: 'Optional start time in seconds.',
+      },
+      display_duration_seconds: {
+        type: Type.NUMBER,
+        description: 'Optional duration in seconds to keep the video player pinned before it dismisses automatically.',
       },
     },
     required: ['query'],
@@ -222,7 +230,7 @@ export async function startSession(
     onStatusUpdate: (status: string) => void,
     onAIStateUpdate: (state: AIState) => void,
     onHighlightObject: (objectName: string, trackingDurationSeconds?: number) => Promise<void>,
-    onDisplayImage: (query: string) => Promise<void>,
+    onDisplayImage: (query: string, displayDurationSeconds?: number) => Promise<void>,
     onPlayYouTubeVideo: (video: YouTubeVideo) => void,
     onUpdateChecklist: (update: ChecklistUpdateArgs) => Promise<void> | void,
     onStartTimer: (timeSeconds: number) => Promise<void> | void,
@@ -338,11 +346,14 @@ export async function startSession(
                                 }
                             }
                         } else if (fc.name === 'displayImage') {
-                            const { query } = fc.args as { query: string };
+                            const args = fc.args as DisplayImageArgs & { display_duration_seconds?: unknown };
+                            const { query } = args;
+                            const parsedDuration = parseTimerDurationSeconds(args.display_duration_seconds);
+                            const displayDurationSeconds = parsedDuration !== null && parsedDuration > 0 ? parsedDuration : undefined;
 
                             try {
                                 // Call the display image function
-                                await onDisplayImage(query);
+                                await onDisplayImage(query, displayDurationSeconds);
 
                                 // Send success response to Gemini
                                 console.log(`✅ [TOOL CALL] ${fc.name} succeeded`);
@@ -352,7 +363,11 @@ export async function startSession(
                                             functionResponses: {
                                                 id: fc.id,
                                                 name: fc.name,
-                                                response: { result: `Successfully displayed image for "${query}"` },
+                                                response: {
+                                                    result: displayDurationSeconds
+                                                        ? `Successfully displayed image for "${query}" for ${displayDurationSeconds} second(s)`
+                                                        : `Successfully displayed image for "${query}"`,
+                                                },
                                             }
                                         });
                                     });
@@ -373,7 +388,10 @@ export async function startSession(
                                 }
                             }
                         } else if (fc.name === 'getVideo') {
-                            const { query, timestamp } = fc.args as PlayYouTubeArgs;
+                            const args = fc.args as PlayYouTubeArgs & { display_duration_seconds?: unknown };
+                            const { query, timestamp } = args;
+                            const parsedDisplayDuration = parseTimerDurationSeconds(args.display_duration_seconds);
+                            const displayDurationSeconds = parsedDisplayDuration !== null && parsedDisplayDuration > 0 ? parsedDisplayDuration : undefined;
 
                             try {
                                 let startTime: number | undefined;
@@ -389,7 +407,12 @@ export async function startSession(
 
                                 const video = await searchYouTubeVideo(query, startTime);
 
-                                onPlayYouTubeVideo(video);
+                                const enrichedVideo: YouTubeVideo = {
+                                    ...video,
+                                    displayDurationSeconds,
+                                };
+
+                                onPlayYouTubeVideo(enrichedVideo);
 
                                 console.log(`✅ [TOOL CALL] ${fc.name} succeeded`);
                                 if (sessionPromise) {
@@ -405,6 +428,7 @@ export async function startSession(
                                                         url: video.url,
                                                         start_time: video.start_time,
                                                         channel_title: video.channel_title,
+                                                        display_duration_seconds: displayDurationSeconds,
                                                     },
                                                 },
                                             },

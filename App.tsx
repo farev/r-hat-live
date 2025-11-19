@@ -1,6 +1,5 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { VideoFeed } from './components/VideoFeed';
-import { BoundingBoxOverlay } from './components/BoundingBoxOverlay';
 import { Controls } from './components/Controls';
 import { TranscriptionPanel } from './components/TranscriptionPanel';
 import { ImageOverlay } from './components/ImageOverlay';
@@ -37,6 +36,8 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const trackingIntervalRef = useRef<number | null>(null);
   const checklistIdRef = useRef(0);
+  const imageTimeoutsRef = useRef<Record<string, number>>({});
+  const videoDismissTimeoutRef = useRef<number | null>(null);
 
   const updateStatus = useCallback((message: string, statusOverride?: Status) => {
     setStatusMessage(message);
@@ -163,21 +164,46 @@ export default function App() {
     }
   }, [startTrackingLoop]);
 
-  const handleDisplayImage = useCallback(async (query: string) => {
+  const handleDisplayImage = useCallback(async (query: string, displayDurationSeconds?: number) => {
     try {
       const imageData = await fetchImage(query);
 
+      const normalizedDuration = typeof displayDurationSeconds === 'number' && displayDurationSeconds > 0
+        ? Math.round(displayDurationSeconds)
+        : undefined;
+      const id = `img-${Date.now()}`;
+
       const newImage: DisplayedImage = {
-        id: `img-${Date.now()}`,
+        id,
         ...imageData,
+        displayDurationSeconds: normalizedDuration,
       };
 
       setDisplayedImages(prev => [...prev, newImage]);
+
+      if (normalizedDuration) {
+        const timeoutId = window.setTimeout(() => {
+          setDisplayedImages(prev => prev.filter(img => img.id !== id));
+          delete imageTimeoutsRef.current[id];
+        }, normalizedDuration * 1000);
+
+        imageTimeoutsRef.current[id] = timeoutId;
+      }
     } catch (error) {
       console.error('Display image error:', error);
       throw error;
     }
-  }, []);
+  }, [imageTimeoutsRef]);
+
+  const handleClearImage = useCallback((id: string) => {
+    setDisplayedImages(prev => prev.filter(img => img.id !== id));
+
+    const timeoutId = imageTimeoutsRef.current[id];
+    if (timeoutId !== undefined) {
+      window.clearTimeout(timeoutId);
+      delete imageTimeoutsRef.current[id];
+    }
+  }, [imageTimeoutsRef]);
 
   const refreshVideoDevices = useCallback(async (): Promise<MediaDeviceInfo[]> => {
     try {
@@ -212,15 +238,38 @@ export default function App() {
       ? Math.floor(video.start_time)
       : 0;
 
-    setCurrentVideo({
+    const normalizedDuration = typeof video.displayDurationSeconds === 'number' && video.displayDurationSeconds > 0
+      ? Math.round(video.displayDurationSeconds)
+      : undefined;
+
+    if (videoDismissTimeoutRef.current !== null) {
+      window.clearTimeout(videoDismissTimeoutRef.current);
+      videoDismissTimeoutRef.current = null;
+    }
+
+    const nextVideo: YouTubeVideo = {
       ...video,
       start_time: safeStart,
-    });
-  }, []);
+      displayDurationSeconds: normalizedDuration,
+    };
+
+    setCurrentVideo(nextVideo);
+
+    if (normalizedDuration) {
+      videoDismissTimeoutRef.current = window.setTimeout(() => {
+        setCurrentVideo(null);
+        videoDismissTimeoutRef.current = null;
+      }, normalizedDuration * 1000);
+    }
+  }, [videoDismissTimeoutRef]);
 
   const handleClearVideo = useCallback(() => {
+    if (videoDismissTimeoutRef.current !== null) {
+      window.clearTimeout(videoDismissTimeoutRef.current);
+      videoDismissTimeoutRef.current = null;
+    }
     setCurrentVideo(null);
-  }, []);
+  }, [videoDismissTimeoutRef]);
 
   const handleUpdateChecklist = useCallback((update: ChecklistUpdateArgs) => {
     setChecklist(prev => {
@@ -406,6 +455,14 @@ export default function App() {
       if (mediaStream) {
         mediaStream.getTracks().forEach(track => track.stop());
       }
+      Object.keys(imageTimeoutsRef.current).forEach(id => {
+        window.clearTimeout(imageTimeoutsRef.current[id]);
+        delete imageTimeoutsRef.current[id];
+      });
+      if (videoDismissTimeoutRef.current !== null) {
+        window.clearTimeout(videoDismissTimeoutRef.current);
+        videoDismissTimeoutRef.current = null;
+      }
       stopSession();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -560,6 +617,10 @@ export default function App() {
     setStatus('IDLE');
     setAiState('idle');
     setTrackedObjects([]);
+    Object.keys(imageTimeoutsRef.current).forEach(id => {
+      window.clearTimeout(imageTimeoutsRef.current[id]);
+      delete imageTimeoutsRef.current[id];
+    });
     setDisplayedImages([]);
     setChecklist({ title: undefined, items: [] });
     updateStatus('Session ended. Click the mic to start again.');
@@ -571,12 +632,19 @@ export default function App() {
   };
 
   return (
-    <div className="h-screen flex flex-col font-sans hud-safe relative">
-      <BoundingBoxOverlay trackedObjects={trackedObjects} />
+    <div className="relative h-screen w-full overflow-hidden font-sans hud-safe">
+      <VideoFeed
+        mediaStream={mediaStream}
+        videoRef={videoRef}
+        trackedObjects={trackedObjects}
+        variant="background"
+      />
+
+      <div className="absolute inset-0 bg-black/30 z-10 pointer-events-none" aria-hidden />
 
       {/* Timer Overlay */}
       {activeTimer && timerRemainingSeconds > 0 && (
-        <div className="absolute top-28 left-1/2 -translate-x-1/2 z-40">
+        <div className="absolute top-28 left-1/2 -translate-x-1/2 z-40 pointer-events-auto">
           <TimerDisplay
             remainingSeconds={timerRemainingSeconds}
             durationSeconds={activeTimer.durationSeconds}
@@ -588,11 +656,29 @@ export default function App() {
       {/* Image Overlay */}
       <ImageOverlay
         images={displayedImages}
-        onClose={(id) => setDisplayedImages(prev => prev.filter(img => img.id !== id))}
+        onClose={handleClearImage}
       />
 
+      {/* Controls Panel - positioned absolutely to match checklist */}
+      <div className="absolute top-6 right-8 z-30 pointer-events-auto">
+        <div className="hud-glass rounded-2xl border border-white/10 bg-black/60 backdrop-blur-md">
+          <Controls
+            status={status}
+            aiState={aiState}
+            onStart={handleStart}
+            onStop={handleStop}
+            videoDevices={videoDevices}
+            selectedVideoDeviceId={selectedVideoDeviceId}
+            onSelectVideoDevice={handleSelectVideoDevice}
+          />
+          <div className="px-6 pb-4 text-center text-xs text-[color:var(--hud-subtle)]">
+            {statusMessage}
+          </div>
+        </div>
+      </div>
+
       {!!checklist.items.length && (
-        <div className="absolute top-1/2 right-8 transform -translate-y-1/2 w-72 z-30 pointer-events-auto">
+        <div className="absolute top-120 right-8 w-72 z-30 pointer-events-auto">
           <ChecklistPanel
             title={checklist.title}
             items={checklist.items}
@@ -602,80 +688,43 @@ export default function App() {
         </div>
       )}
 
-      {/* Fixed Header */}
-      <header className="flex justify-between items-start p-4 flex-shrink-0">
-        {/* Empty space - Top Left */}
-        <div className="flex-1"></div>
+      <div className="relative z-20 flex flex-col h-full">
+        <header className="flex justify-between items-start pt-2 px-6 pb-6 flex-shrink-0">
+          <div className="flex-1" />
 
-        {/* Title - Top Center */}
-        <div
-          className="hud-glass rounded-xl p-4 hud-transition relative flex-shrink-0 flex items-center justify-center"
-          style={{
-            transform: "translateZ(25px) rotateY(-8deg)",
-            transformStyle: "preserve-3d",
-            transformOrigin: "center center"
-          }}
-        >
           <div
+            className="hud-glass rounded-xl p-4 hud-transition relative flex-shrink-0 flex items-center justify-center"
             style={{
-              transform: "translateZ(10px)",
+              transform: 'translateZ(25px) rotateY(-8deg)',
+              transformStyle: 'preserve-3d',
+              transformOrigin: 'center center',
             }}
           >
-            <h1 className="hud-title text-2xl font-semibold text-center">R-Hat</h1>
+            <div
+              style={{
+                transform: 'translateZ(10px)',
+              }}
+            >
+              <h1 className="hud-title text-2xl font-semibold text-center">R-Hat</h1>
+            </div>
+
+            <div
+              style={{
+                transform: 'translateZ(-5px)',
+              }}
+              className="absolute inset-0 bg-black/20 rounded-xl blur-sm pointer-events-none"
+            />
           </div>
 
-          {/* Depth shadow */}
-          <div
-            style={{
-              transform: "translateZ(-5px)",
-            }}
-            className="absolute inset-0 bg-black/20 rounded-xl blur-sm pointer-events-none"
-          />
-        </div>
+          <div className="flex-1" />
+        </header>
+      </div>
 
-        {/* Video Feed and Controls - Top Right */}
-        <div className="flex-1 flex justify-end">
-          <div className="flex flex-col gap-4 relative z-10">
-            <div className="hud-elev rounded-2xl overflow-hidden relative aspect-video hud-transition w-80">
-              <VideoFeed
-                mediaStream={mediaStream}
-                videoRef={videoRef}
-                trackedObjects={trackedObjects}
-              />
-              {!mediaStream && status !== 'CONNECTING' && (
-                <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-4">
-                  <div className="hud-glass rounded-xl p-6">
-                    <svg className="w-12 h-12 text-gray-300 mb-3" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M21.531 6.531a.5.5 0 0 0-.812-.39l-1.637.91a13.91 13.91 0 0 0-3.328-2.121.5.5 0 0 0-.495.882 12.91 12.91 0 0 1 2.978 1.954l-1.637.91a.5.5 0 0 0 .27.925l3.5-1a.5.5 0 0 0 .16-.959Zm-10.463 1.05a.5.5 0 0 0 .5-.5V3a.5.5 0 0 0-1 0v4.081a.5.5 0 0 0 .5.5Zm-8.25-3.05a.5.5 0 0 0 .16.96l3.5 1a.5.5 0 0 0 .27-.926l-1.637-.91a12.912 12.912 0 0 1 2.978-1.954.5.5 0 1 0-.495-.882A13.91 13.91 0 0 0 4.253 5.23l-1.637-.91a.5.5 0 0 0-.812.39Zm-.813 9.423a.5.5 0 0 0 .812.39l1.637-.91a13.91 13.91 0 0 0 3.328 2.121.5.5 0 0 0 .495-.882 12.91 12.91 0 0 1-2.978-1.954l1.637-.91a.5.5 0 0 0-.27-.925l-3.5 1a.5.5 0 0 0-.16.959Zm18.995 0a.5.5 0 0 0-.16.96l-3.5 1a.5.5 0 0 0-.27-.926l1.637-.91a12.912 12.912 0 0 1-2.978-1.954.5.5 0 1 0 .495-.882 13.91 13.91 0 0 0 3.328 2.121l1.637.91a.5.5 0 0 0 .812-.39ZM12 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-7 4.5a.5.5 0 0 0 .5.5H11v4.5a.5.5 0 0 0 1 0V17.5h5.5a.5.5 0 0 0 .5-.5V14H5v3.5Z"></path></svg>
-                    <h2 className="text-lg font-medium">Camera is off</h2>
-                    <p className="text-sm text-[color:var(--hud-subtle)]">Press the mic button below to start the conversation.</p>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div>
-              <Controls
-                status={status}
-                aiState={aiState}
-                onStart={handleStart}
-                onStop={handleStop}
-                videoDevices={videoDevices}
-                selectedVideoDeviceId={selectedVideoDeviceId}
-                onSelectVideoDevice={handleSelectVideoDevice}
-              />
-            </div>
-          </div>
-        </div>
-      </header>
-
-      {/* Main content area */}
-      <div className="flex-1 flex items-end justify-center p-4">
-        {/* Chat Panel - Bottom Center */}
-        <div className="w-1/2">
-          <div className="w-full h-64">
-            <div className="bg-black rounded-2xl h-full flex flex-col overflow-hidden">
-              <TranscriptionPanel transcriptions={transcriptions} />
-            </div>
+      {/* Chat Panel - positioned absolutely at the bottom of the screen */}
+      <div className="absolute bottom-0 left-0 right-0 flex items-end justify-center px-6 pb-0 z-20">
+        <div className="w-full max-w-3xl">
+          <div className="h-36 rounded-2xl flex flex-col overflow-hidden">
+            <TranscriptionPanel transcriptions={transcriptions} />
           </div>
         </div>
       </div>
@@ -683,8 +732,12 @@ export default function App() {
       <canvas ref={canvasRef} className="hidden"></canvas>
 
       {currentVideo && (
-        <div className="fixed bottom-6 right-6 w-72 z-40">
-          <YouTubePlayer video={currentVideo} onClose={handleClearVideo} />
+        <div className="fixed top-1/2 left-6 -translate-y-1/2 w-[28rem] z-40 pointer-events-auto">
+          <YouTubePlayer
+            video={currentVideo}
+            onClose={handleClearVideo}
+            className="max-w-none"
+          />
         </div>
       )}
     </div>

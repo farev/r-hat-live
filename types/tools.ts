@@ -66,6 +66,7 @@ export const highlightToolDeclaration: ToolDeclaration = {
 // Image display tool specific types
 export interface DisplayImageArgs {
   query: string;
+  display_duration_seconds?: number;
 }
 
 export interface DisplayedImage {
@@ -73,12 +74,14 @@ export interface DisplayedImage {
   image_base64: string;
   description: string;
   attribution: string;
+  displayDurationSeconds?: number;
 }
 
 // YouTube tool specific types
 export interface PlayYouTubeArgs {
   query: string;
   timestamp?: number; // seconds
+  display_duration_seconds?: number;
 }
 
 export interface YouTubeVideo {
@@ -89,6 +92,7 @@ export interface YouTubeVideo {
   channel_title?: string;
   description?: string;
   thumbnail_url?: string;
+  displayDurationSeconds?: number;
 }
 
 export interface YouTubeToolResult {

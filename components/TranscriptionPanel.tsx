@@ -35,7 +35,7 @@ export const TranscriptionPanel: React.FC<TranscriptionPanelProps> = ({ transcri
     return (
         <div
             ref={scrollRef}
-            className="flex-1 p-6 space-y-4 overflow-y-auto backdrop-blur-sm"
+            className="flex-1 p-6 space-y-4 overflow-y-auto"
             style={{ scrollBehavior: 'smooth' }}
         >
             {transcriptions.length === 0 ? (

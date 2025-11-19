@@ -50,13 +50,13 @@ export const Controls: React.FC<ControlsProps> = ({
   const renderStateIndicator = () => {
     switch (aiState) {
       case 'listening':
-        return <ListeningIndicator className="absolute -top-8" />;
+        return <ListeningIndicator className="absolute -bottom-14" />;
       case 'processing':
-        return <ProcessingIndicator className="absolute -top-8" />;
+        return <ProcessingIndicator className="absolute -bottom-14" />;
       case 'speaking':
-        return <SpeakingIndicator className="absolute -top-8" />;
+        return <SpeakingIndicator className="absolute -bottom-14" />;
       case 'using_tool':
-        return <ProcessingIndicator className="absolute -top-8" />;
+        return <ProcessingIndicator className="absolute -bottom-14" />;
       default:
         return null;
     }
